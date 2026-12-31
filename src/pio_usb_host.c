@@ -437,14 +437,7 @@ static void __no_inline_not_in_flash_func(iso_ring_receive)(endpoint_t *ep, int 
 }
 #endif
 
-void __not_in_flash_func(pio_usb_host_frame)(void) {
-  if (!timer_active) {
-    return;
-  }
-
-  pio_port_t *pp = PIO_USB_PIO_PORT(0);
-
-  // Send SOF
+static void __no_inline_not_in_flash_func(send_sof)(pio_port_t *pp) {
   for (int root_idx = 0; root_idx < PIO_USB_ROOT_PORT_CNT; root_idx++) {
     root_port_t *root = PIO_USB_ROOT_PORT(root_idx);
     if (!(root->initialized && root->connected && !root->suspended &&
@@ -460,6 +453,27 @@ void __not_in_flash_func(pio_usb_host_frame)(void) {
       pio_usb_bus_usb_transfer(pp, keepalive_encoded, 1);
     }
   }
+}
+
+static void __no_inline_not_in_flash_func(next_sof)(void) {
+  sof_count++;
+
+  // SOF counter is 11-bit
+  uint16_t const sof_count_11b = sof_count & 0x7ff;
+  sof_packet[2] = sof_count_11b & 0xff;
+  sof_packet[3] = (calc_usb_crc5(sof_count_11b) << 3) | (sof_count_11b >> 8);
+  sof_packet_encoded_len =
+      pio_usb_ll_encode_tx_data(sof_packet, sizeof(sof_packet), sof_packet_encoded);
+}
+
+void __not_in_flash_func(pio_usb_host_frame)(void) {
+  if (!timer_active) {
+    return;
+  }
+
+  pio_port_t *pp = PIO_USB_PIO_PORT(0);
+
+  send_sof(pp);
 
   // Carry out all queued endpoint transaction
   for (int root_idx = 0; root_idx < PIO_USB_ROOT_PORT_CNT; root_idx++) {
@@ -553,14 +567,18 @@ void __not_in_flash_func(pio_usb_host_frame)(void) {
     }
   }
 
-  sof_count++;
+  next_sof();
+}
 
-  // SOF counter is 11-bit
-  uint16_t const sof_count_11b = sof_count & 0x7ff;
-  sof_packet[2] = sof_count_11b & 0xff;
-  sof_packet[3] = (calc_usb_crc5(sof_count_11b) << 3) | (sof_count_11b >> 8);
-  sof_packet_encoded_len =
-      pio_usb_ll_encode_tx_data(sof_packet, sizeof(sof_packet), sof_packet_encoded);
+void __not_in_flash_func(pio_usb_host_frame_sof_only)(void) {
+  if (!timer_active) {
+    return;
+  }
+
+  // A disconnect found here is only flagged; the next pio_usb_host_frame()
+  // reports it
+  send_sof(PIO_USB_PIO_PORT(0));
+  next_sof();
 }
 
 static bool __no_inline_not_in_flash_func(sof_timer)(repeating_timer_t *_rt) {
