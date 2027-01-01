@@ -7,6 +7,7 @@
 
 #include "hardware/pio.h"
 #include "hardware/regs/sysinfo.h"
+#include "hardware/timer.h"
 #include "pio_usb_configuration.h"
 #include "usb_definitions.h"
 #include <stdint.h>
@@ -146,6 +147,10 @@ uint8_t pio_usb_bus_wait_handshake(pio_port_t *pp);
 void pio_usb_bus_send_token(pio_port_t *pp, uint8_t token, uint8_t addr,
                             uint8_t ep_num);
 
+// RP2350-E9: time for the pad pull-down (up to ~80k) to pull a floating line
+// below the input low threshold, with margin
+#define PIO_USB_E9_DRAIN_US 5
+
 static __always_inline port_pin_status_t
 pio_usb_bus_get_line_state(root_port_t *root) {
 #if defined(PICO_RP2350) && PICO_RP2350
@@ -158,8 +163,13 @@ pio_usb_bus_get_line_state(root_port_t *root) {
     hw_clear_bits(&pads_bank0_hw->io[root->pin_dp], PADS_BANK0_GPIO0_IE_BITS);
     hw_clear_bits(&pads_bank0_hw->io[root->pin_dm], PADS_BANK0_GPIO0_IE_BITS);
 
-    // short delay to drain leaked current, required when overclocked CPU, tested with 264Mhz
-    __asm volatile("nop; nop; nop; nop; nop; nop; nop; nop;");
+    // Give the pull-down time to drain a line left high: the host drives J at
+    // the end of every SOF, and without a device nothing else pulls D+ down.
+    // A few nops are not enough at any clock. +1 as the timer may tick at once.
+    uint32_t const drain_start = PICO_DEFAULT_TIMER_INSTANCE()->timerawl;
+    while (PICO_DEFAULT_TIMER_INSTANCE()->timerawl - drain_start <
+           PIO_USB_E9_DRAIN_US + 1) {
+    }
 
     hw_set_bits(&pads_bank0_hw->io[root->pin_dp], PADS_BANK0_GPIO0_IE_BITS);
     hw_set_bits(&pads_bank0_hw->io[root->pin_dm], PADS_BANK0_GPIO0_IE_BITS);
